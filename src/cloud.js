@@ -54,6 +54,8 @@ export const cloud = {
      preload() warms the SDK and restores any saved session; init() connects
      Firestore for the signed-in account. No account -> local mode. */
   get user() { return S.user; },
+  /* resolves with the signed-in user as soon as a saved session shows up (even late on a slow phone), or null after ms */
+  waitUser(ms = 20000) { if (S.user) return Promise.resolve(S.user); return new Promise(res => { const t = setTimeout(() => res(S.user || null), ms); (S.userWait = S.userWait || []).push(u => { clearTimeout(t); res(u); }); }); },
   get redirectErr() { return S.redirectErr || null; },
   clearRedirectErr() { S.redirectErr = null; },
   get email() { return S.user && !S.user.isAnonymous ? (S.user.email || '') : ''; },
@@ -76,7 +78,7 @@ export const cloud = {
       }
       /* restore any saved session — but never hang here: race a timeout and show the gate anyway */
       await Promise.race([
-        new Promise(res => { try { onAuthStateChanged(S.auth, u => { S.user = u; res(); }); } catch (e) { res(); } }),
+        new Promise(res => { try { onAuthStateChanged(S.auth, u => { S.user = u; res(); (S.userWait || []).splice(0).forEach(f => f(u)); }); } catch (e) { res(); } }), /* listener stays on: a slow phone can restore the saved login AFTER the wait below */
         new Promise(res => setTimeout(res, 6000))
       ]);
     } catch (e) { S.lastErr = (e && e.code) || String(e); }

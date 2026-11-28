@@ -134,7 +134,7 @@ export async function bootFlow(hooks) {
     hooks.enter();
     return;
   }
-  const how = await gate(hooks, preloadP.then(() => cloud.user));
+  const how = await gate(hooks, preloadP.then(() => cloud.user || cloud.waitUser(25000)));
   if (how === 'auth') {
     try { await preloadP; await cloud.init(); window.dispatchEvent(new Event('ksr-auth')); } catch (e) { }
   }

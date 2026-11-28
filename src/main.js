@@ -1509,7 +1509,11 @@ function rebuildCar(id) {
     const n = (GLB_TRIES[id] = (GLB_TRIES[id] || 0) + 1);
     console.warn('KSR: model failed (try ' + n + ')', e);
     if (n < 5) { setTimeout(() => { if (!GLB_FAIL.has(id) && (economy.selected() === id || (typeof gIdx === 'number' && CARS[gIdx] && CARS[gIdx].id === id))) rebuildCar(id); }, Math.min(1500 * n, 6000)); }
-    else { GLB_FAIL.add(id); carLoad.done(c.glb.url); rebuildCar(id); }
+    else {
+      GLB_FAIL.add(id); carLoad.done(c.glb.url); rebuildCar(id);
+      /* never give up for good: try the real model again every 30 s (weak data comes and goes) and swap it in the moment it arrives */
+      setTimeout(() => { GLB_FAIL.delete(id); GLB_SLOW.delete(id); GLB_TRIES[id] = 0; if (economy.selected() === id) rebuildCar(id); }, 30000);
+    }
   });
   if (glb) {
     glb.on.value = store.get('sr.painted', 0) ? 1 : 0; glb.paint.value.set(curColor);
@@ -1957,7 +1961,23 @@ function resetWorld(c) {
 }
 let sumoLastRound = 0;
 let ncIntroT = 0;
+/* MODEL GATE: a race never starts with the built-in "AI" body standing in for your real 3D car.
+   If the model is still downloading we wait here (with a LOADING bar) — up to 25 s on a bad connection — then go anyway. */
+function gateModel(c, go) {
+  const id = economy.selected(), g = getCar(id).glb;
+  if (!g || SAFE_BOOT || GLB_FAIL.has(id) || glbCarReady(g.url)) { go(); return; }
+  let el = document.getElementById('mdlGate');
+  if (!el) { el = document.createElement('div'); el.id = 'mdlGate'; el.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(5,8,16,.86);color:#fff;font:800 15px/1.2 system-ui,sans-serif;letter-spacing:.16em;text-align:center'; document.body.appendChild(el); }
+  el.innerHTML = '<div>LOADING YOUR 3D CAR <span class="p">0%</span></div><div style="width:200px;height:6px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden"><i class="b" style="display:block;height:100%;width:0;background:#3da0ff"></i></div><div style="font-weight:600;font-size:11px;opacity:.7">FIRST TIME ONLY \u00b7 THEN IT WORKS OFFLINE</div>';
+  el.style.display = 'flex';
+  const t0 = performance.now(), p = el.querySelector('.p'), b = el.querySelector('.b');
+  const iv = setInterval(() => {
+    const v = glbProgress.get(g.url) || 0; p.textContent = v + '%'; b.style.width = v + '%';
+    if (glbCarReady(g.url) || GLB_FAIL.has(id) || performance.now() - t0 > 25000) { clearInterval(iv); el.style.display = 'none'; go(); }
+  }, 150);
+}
 function startRace(c) {
+  if (!c._gated) { c._gated = true; let need = false; try { const g = getCar(economy.selected()).glb; need = !!g && !SAFE_BOOT && !GLB_FAIL.has(economy.selected()) && !glbCarReady(g.url); } catch (e) { } if (need) { gateModel(c, () => startRace(c)); return; } }
   show('menu', false); show('pause', false); show('finish', false); if ($('fglobal')) $('fglobal').textContent = '';
   if (c.mode === 'mp' && c.netSlot === undefined) c.netSlot = net.mySlot;
   resetWorld(c); setupGhost(); if (car) car.visible = true;
