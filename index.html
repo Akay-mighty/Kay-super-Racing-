@@ -398,11 +398,28 @@ body.sumo #sumoBoard{display:flex}
 #sumoBoard .sb em{margin-left:auto;font-style:normal;color:#ffd166;font-size:12px}
 #sumoBoard .sb.out{opacity:.38;filter:saturate(.3)}
 #sumoBoard .sb.me{border-color:rgba(125,215,255,.6)}
-#sumoFeed{display:none;top:calc(max(10px,env(safe-area-inset-top)) + 62px);right:16px;flex-direction:column;gap:4px;align-items:flex-end;max-width:62vw}
+#sumoFeed{display:none;top:calc(max(10px,env(safe-area-inset-top)) + 104px);right:16px;flex-direction:column;gap:4px;align-items:flex-end;max-width:62vw}
 body.sumo #sumoFeed{display:flex}
 #sumoFeed .sf{padding:4px 9px;border-radius:7px;background:rgba(7,11,20,.78);border-right:3px solid #fff;font:800 10.5px var(--ft);letter-spacing:.07em;color:#fff}
 #sumoMsg{display:none;top:24%;left:50%;transform:translateX(-50%);font:900 italic clamp(26px,7.4vw,54px)/1 var(--fd);letter-spacing:.05em;text-align:center;text-shadow:0 3px 24px rgba(0,0,0,.7),0 0 30px rgba(255,77,216,.4);white-space:nowrap;animation:sumoPop .4s ease-out}
 #sumoMsg.show{display:block}
+#licBar{display:none;top:calc(max(10px,env(safe-area-inset-top)) + 100px);left:50%;transform:translateX(-50%);width:min(86vw,420px);padding:9px 14px 10px;border-radius:12px;background:rgba(7,11,20,.88);border:1px solid rgba(255,209,102,.7);text-align:center;pointer-events:none;z-index:4}
+#licBar b{display:block;font:900 italic 13px var(--fd);letter-spacing:.06em;color:#ffd166}
+#licBar small{display:block;margin-top:3px;font:600 11px var(--ft);color:#dbe7ff;letter-spacing:.03em}
+#licBar .lbar{height:5px;margin-top:7px;border-radius:3px;background:rgba(255,255,255,.14);overflow:hidden}
+#licBar .lbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ffd166,#7dff8a)}
+#sumoKO{display:none;top:0;left:0;right:0;bottom:0;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:radial-gradient(circle,rgba(255,255,255,.88),rgba(255,255,255,.55));pointer-events:none;z-index:5}
+#sumoKO small{font:800 italic clamp(14px,4.4vw,22px) var(--fd);letter-spacing:.22em;color:#3a4a6a}
+#sumoKO b{font:900 italic clamp(40px,14vw,84px)/1 var(--fd);color:#0b1020;letter-spacing:.03em;text-shadow:0 4px 0 rgba(255,92,92,.55)}
+body.replay #sumoBoard,body.replay #sumoFeed,body.replay #sumoMsg,body.replay #sumoCar{display:none!important}
+#sumoRp{display:none;position:fixed;inset:0;pointer-events:none;z-index:5}
+#sumoRp .rpTop,#sumoRp .rpBot{position:absolute;left:0;right:0;height:11vh;background:#000}
+#sumoRp .rpTop{top:0}#sumoRp .rpBot{bottom:0}
+#sumoRp span{position:absolute;top:calc(11vh + 12px);left:16px;font:900 italic 22px var(--fd);letter-spacing:.14em;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,.7)}
+#sumoRp .rpBar{position:absolute;left:16px;right:16px;bottom:calc(11vh + 10px);height:4px;border-radius:2px;background:rgba(255,255,255,.25);overflow:hidden}
+#sumoRp .rpBar i{display:block;height:100%;width:0;background:#8be5ff}
+.hmLic{display:block;width:100%;margin:0 0 8px;padding:11px 12px;border-radius:12px;border:1px solid rgba(255,209,102,.8);background:linear-gradient(140deg,rgba(255,209,102,.22),rgba(255,140,40,.18));color:#ffd166;font:900 italic 13px var(--fd);letter-spacing:.06em;cursor:pointer;animation:licPulse 1.6s ease-in-out infinite}
+@keyframes licPulse{50%{box-shadow:0 0 18px rgba(255,209,102,.55)}}
 #sumoCount{display:none;top:30%;left:50%;transform:translateX(-50%);font:900 italic clamp(110px,34vw,260px)/1 var(--fd);color:#fff;text-shadow:0 6px 0 rgba(30,60,140,.55),0 0 50px rgba(120,190,255,.7);pointer-events:none}
 #sumoCount.pop{animation:cntPop .9s ease-out both}
 @keyframes cntPop{0%{transform:translateX(-50%) scale(1.9);opacity:0}25%{transform:translateX(-50%) scale(1);opacity:1}100%{transform:translateX(-50%) scale(.85);opacity:.6}}
@@ -1105,6 +1122,9 @@ body{font-family:var(--ft)}
 </div>
 <div id="sumoBoard" class="hud"></div>
 <div id="sumoFeed" class="hud"></div>
+<div id="licBar" class="hud"><b>LICENCE TEST</b><small></small><div class="lbar"><i></i></div></div>
+<div id="sumoKO" class="hud"><small>KNOCKED OFF BY</small><b>RIVAL</b></div>
+<div id="sumoRp" class="hud"><div class="rpTop"></div><div class="rpBot"></div><span>&#9654; REPLAY</span><div class="rpBar"><i></i></div></div>
 <div id="sumoMsg" class="hud"></div>
 <div id="sumoCount" class="hud"></div><div id="sumoFade"></div>
   <div id="sumoPunch" class="hud"><small id="sumoPunchN">BASIC PUNCH · LV1</small><span id="sumoPunchL">PUNCH!</span><div id="sumoPunchBar"><i id="sumoPunchF"></i></div></div>
@@ -1174,6 +1194,7 @@ body{font-family:var(--ft)}
     <div class="screen on" data-s="main" id="navMain">
       <div class="hm">
         <div class="hmGrow"></div>
+        <button class="hmLic" id="licBtn" data-act="licGo" type="button">&#129706; GET YOUR LICENCE &middot; +$3,000</button>
         <button class="hmDaily" id="dailyBtn" data-act="daily" type="button">DAILY BONUS</button>
         <button class="hmDrv" data-go="garage" data-gt="drv" type="button"><i id="hrAv">K</i><span><b id="hrDrv">KAY</b><small id="hrPerk">THE WHEELMAN</small></span><em>CHANGE DRIVER</em></button>
         <div class="hmTip" id="hmTip">&#9757; TAP <b>RACE</b> TO START PLAYING</div>
