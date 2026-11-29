@@ -1793,6 +1793,9 @@ const sumoCtx = {
   boom: (p, n) => boomFX(sumoW(V3(p.x, p.y, p.z)), n),
   sparks: (x, y, z, n, c, s, up) => juice.burst(x, y + (cfg.type === 'sumo' ? SUMO_ALT : 0), z, n, c, s, up),
   hitStop: s2 => juice.hitStop(s2),
+  pPose: () => [car.position.x, car.position.y, car.position.z, car.quaternion.x, car.quaternion.y, car.quaternion.z, car.quaternion.w, 1],
+  playerClone: () => { const g = car.clone(true), dead = []; g.traverse(o => { if (o.isLight) dead.push(o); }); dead.forEach(o => o.parent && o.parent.remove(o)); g.visible = true; return g; },
+  pShow: v => { car.visible = v; },
   slowmo: (d, k) => juice.slowmo(d, k),
   puncher: () => ({ id: economy.punSel(), lv: Math.max(1, economy.punLv(economy.punSel())) }), /* what is equipped + its upgrade level */
   fovKick: v => { fovKick = Math.max(fovKick, v); },
@@ -1924,7 +1927,7 @@ function resetWorld(c) {
   if (arenaOn) { g = { p: V3(0, 0, -150) }; P.pos.set(0, 0, -150); P.h = 0; P.idx = 0; }
   else if (advOn) { const sp = adv.enter(c.env, !!c.resume); g = { p: V3(sp.x, 0, sp.z) }; P.pos.set(sp.x, 0, sp.z); P.h = sp.h; P.idx = 0; }
   else if (sumoOn) {
-    const sp = sumo.enter(c.tier || 0, c.rivals || 3);
+    const sp = sumo.enter(c.tier || 0, c.rivals || 3, !!c.lic); LIC.on = !!c.lic; LIC.step = 0; LIC.dist = 0; LIC.boost = 0;
     sumoLastRound = sumo.S.round;
     g = { p: V3(sp.x, sp.y, sp.z) }; P.pos.set(sp.x, 0, sp.z); P.h = sp.h; P.idx = 0;
     car.visible = true;
@@ -2194,6 +2197,10 @@ function act(a) {
     startRace({ mode: mpAdv ? 'mp' : 'adv', type: 'adv', laps: 1, diff: 1, ai: 0, env: adv.S.env, resume: true, title: 'BACK TO ADVENTURE' });
   }
   else if (a === 'advExit') { adv.leave(); if (cfg.mode === 'mp' && net.active) net.leave(); toMenu(); }
+  else if (a === 'licGo') {
+    store.set('ksr.sumo', 1);
+    startRace({ mode: 'sumo', type: 'sumo', lic: true, laps: 1, diff: 1, ai: 0, env: 'day', tier: 0, rivals: 1, title: 'LICENCE TEST' });
+  }
   else if (a === 'sumoGo') {
     const tier = clamp(opt.sumoTier | 0, 0, SUMO_ARENAS.length - 1);
     if (tier > repLvlOf()) { toast(`LOCKED · REACH RESPECT LEVEL ${SUMO_ARENAS[tier].rep + 1}`, '#ff7b7b'); sfxThud(); return; }
@@ -2301,7 +2308,7 @@ document.addEventListener('click', e => {
 $('pauseBtn').onclick = pause;
 $('bShoot').addEventListener('click', () => { if (cfg.type === 'adv' && !wsel) act('advArsenal'); });
 addEventListener('mousedown', e => { /* SUMO: right mouse button = PUNCH (like the real sumo games) */
-  if (e.button === 2 && cfg.type === 'sumo' && state === 'race' && !P.finished) sumo.punch();
+  if (e.button === 2 && cfg.type === 'sumo' && state === 'race' && !P.finished) sumoAct();
 });
 /* SUMO menu: the tile is ALWAYS in the rail now — it is a permanent Street Legends mode.
    Arenas above your RESPECT level show a lock right on the picker. */
@@ -2382,7 +2389,7 @@ function stepPlayer(dt, racing) {
   if (cfg.type === 'adv' && state === 'race' && !P.finished) {
     if (fireEdge || (fireHeld && wsel === 'gun')) fireWeapon();
   } else if (cfg.type === 'sumo' && state === 'race' && !P.finished) {
-    if (keys.KeyE || touch.punch) sumo.punch(); /* hold to punch whenever the gauge is ready */
+    if (keys.KeyE || touch.punch) sumoAct(); /* hold to punch whenever the gauge is ready */
   } else if (fireEdge && cfg.type !== 'sumo') usePowerup();
   const NIV = CS.ni || 0; /* nitro upgrade level: stronger boost, slower burn, faster refill */
   if (can) {
@@ -2786,7 +2793,42 @@ function advUI(dt) {
 
 /* SUMO ARENA HUD: round timer, alive count, power, punch gauge, live scoreboard, kill feed */
 let sumoBoardHTML = '';
+/* one button, three jobs: PUNCH while you fight, SHOVE once you are knocked out, SKIP during a replay */
+function sumoAct() { const S = sumo.S; if (S.phase === 'replay') sumo.skipReplay(); else if (S.myOut) sumo.shove(); else sumo.punch(); }
+/* LICENCE TEST (tutorial): short guided drive -> nitro -> punch -> push the practice bot off the edge */
+const LIC_STEPS = [
+  { t: 'HAVE A DRIVE ABOUT', s: 'Roll around the arena. No pressure, the bot no dey bite.' },
+  { t: 'HIT THE NITRO', s: 'Hold the NITRO button for a burst of speed.' },
+  { t: 'PUNCH THE BOT', s: 'Face the bot and tap PUNCH. A straight hit hurts the most.' },
+  { t: 'PUSH IT OFF THE EDGE', s: 'Keep punching toward the edge. Ring-out wins the licence!' }
+];
+const LIC = { step: 0, dist: 0, boost: 0, on: false };
+function licTick(dt, out) {
+  const S = sumo.S; if (!LIC.on || S.phase !== 'fight') return;
+  if (LIC.step === 0) { LIC.dist += out.sp * dt; if (LIC.dist >= 60) licNext(); }
+  else if (LIC.step === 1) { if (out.boosting) LIC.boost += dt; if (LIC.boost >= 0.7) licNext(); }
+  else if (LIC.step === 2) { if (S.licHits >= 1) licNext(); }
+}
+function licNext() { LIC.step++; sfxMission(); toast('\u2714 ' + LIC_STEPS[LIC.step - 1].t, '#7dff8a'); }
+function licUI() {
+  const el = $('licBar'); if (!el) return;
+  const on = LIC.on && cfg.type === 'sumo' && state === 'race';
+  el.style.display = on ? 'block' : 'none'; if (!on) return;
+  const st = LIC_STEPS[Math.min(LIC.step, 3)], p = LIC.step === 0 ? LIC.dist / 60 : LIC.step === 1 ? LIC.boost / 0.7 : 0;
+  el.querySelector('b').textContent = `LICENCE TEST ${Math.min(LIC.step + 1, 4)}/4 \u00b7 ${st.t}`;
+  el.querySelector('small').textContent = st.s;
+  el.querySelector('i').style.width = Math.round(clamp(p, 0, 1) * 100) + '%';
+}
+function finishLicense() {
+  P.finished = true; setState('finished'); LIC.on = false;
+  const first = !store.get('ksr.license', 0); store.set('ksr.license', 1);
+  if (first) { economy.add(3000); sfxMission(); confetti(120); updateMoneyUI(); cloudPushSoon(); }
+  toast(first ? '\u{1F389} LICENCE GRANTED! +$3,000' : '\u2714 LICENCE TEST DONE', '#7dff8a');
+  setTimeout(() => { toMenu(); refreshLicBtn(); }, 1800);
+}
+function refreshLicBtn() { const b = $('licBtn'); if (b) b.style.display = store.get('ksr.license', 0) ? 'none' : ''; }
 function sumoUI(dt) {
+  licUI();
   const S = sumo.S;
   const tEl = $('sumoTime'); if (tEl) tEl.textContent = fmt0(Math.max(0, S.t));
   const rEl = $('sumoRound'); if (rEl) rEl.textContent = 'ROUND ' + S.round + '/' + S.rounds;
@@ -2812,8 +2854,18 @@ function sumoUI(dt) {
       pcd.style.setProperty('--pcc', pp.css);
       pcd.classList.toggle('pro', pp.id !== 'basic' || pp.lv > 1);
     }
-    const lbl = $('sumoPunchL'); if (lbl) lbl.textContent = S.myOut ? 'OUT · ' + fmt0(Math.max(0, S.t)) : S.freeze ? 'GET READY' : rdy ? (S.mega ? 'MEGA PUNCH!' : 'PUNCH!') : 'PUNCH ' + S.punchCd.toFixed(1);
+    const shv = S.myOut && S.phase === 'fight';
+    if (shv) { pcd.classList.toggle('rdy', S.shoveCd <= 0); if (pf) pf.style.width = Math.round(clamp(1 - S.shoveCd / (S.shoveMax || 4.5), 0, 1) * 100) + '%'; const pn2 = $('sumoPunchN'); if (pn2) pn2.textContent = 'SPECTATING \u00b7 SHOVE'; }
+    const lbl = $('sumoPunchL'); if (lbl) lbl.textContent = S.phase === 'replay' ? 'TAP TO SKIP' : shv ? (S.shoveCd <= 0 ? 'SHOVE!' : 'SHOVE ' + S.shoveCd.toFixed(1)) : S.myOut ? 'OUT \u00b7 ' + fmt0(Math.max(0, S.t)) : S.freeze ? 'GET READY' : rdy ? (S.mega ? 'MEGA PUNCH!' : 'PUNCH!') : 'PUNCH ' + S.punchCd.toFixed(1);
   }
+  const koEl = $('sumoKO');
+  if (koEl) {
+    const ko = S.ko && S.ko.t > 0 ? S.ko : null;
+    if (ko) { koEl.style.display = 'flex'; koEl.querySelector('small').textContent = ko.how === 'ring' ? 'KNOCKED OFF BY' : 'WRECKED BY'; koEl.querySelector('b').textContent = ko.by || (ko.how === 'ring' ? 'THE EDGE' : 'THE ARENA'); koEl.style.opacity = Math.min(1, ko.t / 0.6).toFixed(2); }
+    else koEl.style.display = 'none';
+  }
+  document.body.classList.toggle('replay', S.phase === 'replay');
+  const rpEl = $('sumoRp'); if (rpEl) { rpEl.style.display = S.phase === 'replay' ? 'block' : 'none'; if (S.phase === 'replay' && S.replay) rpEl.querySelector('i').style.width = Math.round(S.replay.k * 100) + '%'; }
   const board = $('sumoBoard');
   if (board) {
     const rows = [{ name: 'YOU', css: '#7dd7ff', out: S.myOut, stars: S.stars.YOU || 0 },
@@ -2840,6 +2892,16 @@ function sumoIntroCam(dt) {
   camera.lookAt(car.position.x, car.position.y + 0.85 + 0.6 * e, car.position.z);
   if (car) car.visible = true; camera.fov += ((66 - 14 * (1 - e)) - camera.fov) * 0.2; camera.updateProjectionMatrix();
   camYaw = P.h; sky.position.copy(camera.position); followSun();
+}
+/* REPLAY CAMERA: orbits the knocked-off car while it is thrown, low and close, never diving below the deck */
+let rpAng = 0;
+function sumoReplayCam(dt) {
+  const R = sumo.S.replay, f = R.f; rpAng += dt * 0.5;
+  const fy = Math.max(f.y, SUMO_ALT - 6), d = 15;
+  camera.position.lerp(V3(f.x + Math.sin(rpAng + 1) * d, fy + 5 + Math.sin(rpAng) * 1.5, f.z + Math.cos(rpAng + 1) * d), 1 - Math.exp(-6 * dt));
+  camera.lookAt(f.x, fy + 0.8, f.z);
+  camera.fov += (50 - camera.fov) * 0.1; camera.updateProjectionMatrix();
+  sky.position.copy(camera.position); followSun();
 }
 /* spectate camera: slow orbit over the remaining fight */
 let sumoCamA = 0;
@@ -3485,7 +3547,8 @@ function frameBody(now) {
       P.nitro = 1; P.fuel = flyCap(); car.visible = true;
       camera.position.set(sp2.x - Math.sin(P.h) * 9, sp2.y + 4 + 62, sp2.z - Math.cos(P.h) * 9);
     }
-    if (sumo.S.matchOver && !P.finished) finishSumo();
+    if (cfg.lic) licTick(dt, out);
+    if (sumo.S.matchOver && sumo.S.fin && !P.finished) { if (cfg.lic) finishLicense(); else finishSumo(); }
   }
   if (state === 'race' && !P.finished && cfg.type !== 'arena' && cfg.type !== 'adv' && cfg.type !== 'sumo') GR.tick(raceT, car.position, P.h);
   if (ghostCar && ghostCar.active) ghostCar.update(scene, raceT);
@@ -3526,7 +3589,8 @@ function frameBody(now) {
     if (camera.aspect < 1) look.y -= 1.9; /* portrait: car sits in the top half, above the menu sheet */
     camera.lookAt(look);
     camera.fov += (45 - camera.fov) * 0.08; camera.updateProjectionMatrix(); sky.position.copy(camera.position); followSun();
-  } else if (cfg.type === 'sumo' && sumo.S.phase === 'intro' && !sumo.S.spectate && state === 'race') sumoIntroCam(dt);
+  } else if (cfg.type === 'sumo' && sumo.S.phase === 'replay' && sumo.S.replay && state === 'race') sumoReplayCam(dt);
+  else if (cfg.type === 'sumo' && sumo.S.phase === 'intro' && !sumo.S.spectate && state === 'race') sumoIntroCam(dt);
   else if (cfg.type === 'sumo' && sumo.S.spectate && state === 'race') sumoCam(dt);
   else updateCamera(dt, out.boosting, out.sp);
   updateStreaks(dt, state === 'menu' ? 0 : out.sp, out.boosting);
@@ -3618,3 +3682,5 @@ window.__KSR_OK = true; /* boot failsafe (index.html) stands down: the engine is
 requestAnimationFrame(frame);
 
 { const vb = document.getElementById('viewBtn'); if (vb) { vb.textContent = 'VIEW\n' + VIEWS[viewMode]; vb.addEventListener('click', e => { e.stopPropagation(); cycleView(); }); } }
+
+refreshLicBtn();

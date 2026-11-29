@@ -40,7 +40,7 @@ export function createSumo(canvasTex, ctx) {
   /* S: the state main.js reads for the HUD */
   const S = {
     tier: 0, rivals: 3, rounds: ROUNDS, round: 1, t: 75, phase: 'intro', phaseT: 4.2, introMax: 4.2,
-    alive: 4, freeze: true, myOut: false, spectate: false, matchOver: false,
+    alive: 4, freeze: true, myOut: false, spectate: false, matchOver: false, fin: false, lic: false, ko: null, shoveCd: 0, replay: null, replayOK: false, licHits: 0,
     pow: 100, hitFlash: 0, punchCd: 0, punchMax: 1.2, pun: null, mega: 0, shield: 0, myKO: 0, myRing: 0,
     stars: {}, feed: [], msg: null, itemT: 6, env: 'day',
     juice: 0, lastHitT: -99 /* juice = gold flash when YOU land a hit; lastHitT = time of the last hit you took */
@@ -614,13 +614,63 @@ export function createSumo(canvasTex, ctx) {
   }
   function msg(txt, col, t = 2) { S.msg = { txt, col, t }; }
 
+  /* ---------- REPLAY: the last 2.4 s of a round, played back in slow motion after a knock-off ---------- */
+  const rec = []; let recT = 0, rframes = null, ghost = null, rpT = 0;
+  function record(dt) {
+    recT += dt; if (recT < 1 / 30) return; recT = 0;
+    rec.push({ r: RIV.map(r => { const m = r.mesh; return [m.position.x, m.position.y, m.position.z, m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w, m.visible ? 1 : 0]; }), p: ctx.pPose ? ctx.pPose() : null });
+    if (rec.length > 72) rec.shift();
+  }
+  function startReplay() {
+    rframes = rec.slice(); if (rframes.length < 12) { S.replayOK = false; S.phase = 'end'; S.phaseT = 0.01; return; }
+    S.phase = 'replay'; S.freeze = true; rpT = 0;
+    S.phaseT = rframes.length / 30 / 0.55 + 0.35;
+    S.replay = { f: { x: 0, y: 0, z: 0 }, len: rframes.length, k: 0 };
+    if (ctx.playerClone) { ghost = ctx.playerClone(); if (ghost && group.parent) group.parent.add(ghost); }
+    if (ctx.pShow) ctx.pShow(false);
+    S.msg = null;
+    stepReplay(0);
+  }
+  function stepReplay(dt) {
+    rpT += dt * 0.55 * 30;
+    const i = Math.min(rframes.length - 1, Math.floor(rpT)), fr = rframes[i];
+    RIV.forEach((r, k) => { const a = fr.r[k]; if (!a) return; r.mesh.position.set(a[0], a[1], a[2]); r.mesh.quaternion.set(a[3], a[4], a[5], a[6]); r.mesh.visible = !!a[7]; });
+    if (ghost && fr.p) { ghost.position.set(fr.p[0], fr.p[1], fr.p[2]); ghost.quaternion.set(fr.p[3], fr.p[4], fr.p[5], fr.p[6]); }
+    const ko = S.lastKO, f = S.replay.f, alt = group.position.y;
+    if (ko && ko.kind === 'r' && fr.r[ko.idx]) { const a = fr.r[ko.idx]; f.x = a[0]; f.y = a[1] + alt; f.z = a[2]; }
+    else if (fr.p) { f.x = fr.p[0]; f.y = fr.p[1]; f.z = fr.p[2]; }
+    S.replay.k = i / Math.max(1, rframes.length - 1);
+  }
+  function endReplay() {
+    if (ghost) { if (ghost.parent) ghost.parent.remove(ghost); ghost = null; }
+    if (ctx.pShow) ctx.pShow(true);
+    S.replayOK = false; S.replay = null; S.msg = null; rec.length = 0;
+    if (S.matchOver) { S.phase = 'end'; S.phaseT = 0; S.fin = true; } else startRound(S.round + 1);
+  }
+  function skipReplay() { if (S.phase === 'replay') S.phaseT = 0; }
+
+  /* ---------- SHOVE: knocked out? you still get one nudge on the leader every few seconds ---------- */
+  function shove() {
+    if (!S.myOut || S.phase !== 'fight' || S.shoveCd > 0) return 0;
+    let t = null; for (const r of RIV) if (!r.elim && !r.fall && (!t || r.hp > t.hp)) t = r;
+    if (!t) return 0;
+    const d = Math.hypot(t.x, t.z) || 1;
+    launch(t, t.x / d, t.z / d, 24, 5.5, 'YOU'); t.hp -= 6; t.grudge = 0;
+    S.shoveCd = 4.5; S.shoveMax = 4.5;
+    feed('YOU SHOVED ' + t.name, '#8be5ff');
+    ctx.beep(170, 0.1, 'square', 0.1); ctx.shake(0.25);
+    ringFX(t.x, t.y || 0, t.z, 0x8be5ff, 1.2); ctx.sparks(t.x, (t.y || 0) + 1, t.z, 14, 0x8be5ff, 10, 3);
+    dmgPop(t.x, (t.y || 0) + 1, t.z, 'SHOVE', 'FROM THE STANDS', '#8be5ff', 1);
+    return 1;
+  }
+
   /* ---------- round flow ---------- */
   function startRound(round) {
     if (floorMatRef) floorMatRef.color.setHex(ROUND_COLS[(round - 1) % ROUND_COLS.length]); /* repaint the slab every round */
     S.round = round; S.phase = 'intro'; S.phaseT = S.introMax = round === 1 ? 4.2 : 3.4; S.freeze = true; /* cinematic: fade in, hero orbit, 3-2-1 */
     S.t = SUMO_ARENAS[S.tier].t; S.itemT = rand(6, 9);
     S.feed.length = 0; /* stale "VEX WINS THE ROUND" must not bleed into the next ROUND — FIGHT */
-    S.lastHitBy = ''; S.lastHitT = -99; S.juice = 0;
+    S.lastHitBy = ''; S.lastHitT = -99; S.juice = 0; S.fin = false; S.replayOK = false; S.ko = null; S.shoveCd = 0; S.lastKO = null; rec.length = 0;
     clearItems();
     const sp = spawns;
     /* player spawn */
@@ -654,12 +704,13 @@ export function createSumo(canvasTex, ctx) {
     }
     else { feed(`${winnerName} WINS THE ROUND`, '#ffd166'); msg(`${winnerName} TAKES THE ROUND`, '#ffd166', 2.4); }
     if (S.round >= S.rounds) { S.matchOver = true; }
+    S.replayOK = !S.lic && !!S.lastKO && tG - S.lastKO.t < 3.2 && rec.length > 18; /* a fresh knock-off: worth replaying */
   }
 
   /* ---------- eliminations ---------- */
   function elimRival(r, how, byName) {
     if (r.elim) return;
-    r.elim = true; r.fall = how === 'ring'; r.how = how; r.mesh.visible = true;
+    r.elim = true; r.fall = how === 'ring'; r.how = how; r.mesh.visible = true; S.lastKO = { kind: 'r', idx: RIV.indexOf(r), t: tG };
     S.stars[r.name] = S.stars[r.name] || 0;
     S.alive--;
     if (how === 'ring') { /* RING OUT: explosion + heavy shake at the lip they went over — the KO must FEEL heavy */
@@ -685,7 +736,8 @@ export function createSumo(canvasTex, ctx) {
   }
   function elimPlayer(how, byName) {
     if (S.myOut || S.phase !== 'fight') return;
-    S.myOut = true; S.spectate = true; S.alive--;
+    S.myOut = true; S.spectate = true; S.alive--; S.lastKO = { kind: 'p', t: tG };
+    S.ko = { by: byName || S.lastHitBy || '', how, t: 2.6 }; /* the big "KNOCKED OFF BY ..." screen */
     if (how === 'ring') { S.myRing++; if (S.lastHitBy) feed(S.lastHitBy + ' SENT YOU OFF!', '#ff6b6b'); else feed('YOU FELL OFF!', '#ff6b6b'); msg('RING OUT!', '#ff6b6b', 2.4); ctx.beep(180, 0.4, 'sawtooth', 0.12); }
     else { feed(byName ? `${byName} WRECKED YOU` : 'YOU ARE WRECKED', '#ff6b6b'); msg('WRECKED!', '#ff6b6b', 2.4); ctx.boom(ctx.pPos(), 12); }
     ctx.hitStop(0.06); ctx.fovKick(7); /* your own demise */
@@ -711,6 +763,7 @@ export function createSumo(canvasTex, ctx) {
   const curPun = () => { const o = ctx.puncher ? ctx.puncher() : null; return punchStats(o ? o.id : 'basic', o ? o.lv : 1); };
 
   /* ---------- punch (player) ---------- */
+  let combo = 0, lastPunchHit = -99;
   function punch() {
     if (S.freeze || S.myOut || S.punchCd > 0 || S.phase !== 'fight') return 0;
     const st = curPun(), Pp = ctx.pPos(), h = ctx.pH();
@@ -722,6 +775,7 @@ export function createSumo(canvasTex, ctx) {
     ringFX(Pp.x + fx * 2.4, ctx.pAlt ? ctx.pAlt() : 0.6, Pp.z + fz * 2.4, mega ? 0xff9a2f : st.col, 0.7 + k * 0.28);
     ctx.beep(mega ? 110 : 150 - k * 12, 0.1, 'square', 0.13); ctx.thud(); ctx.shake(clamp(0.26 + k * 0.1, 0.3, 0.7));
     let hits = 0, best = 0;
+    if (tG - lastPunchHit > 2.4) combo = 0;
     for (const r of RIV) {
       if (r.elim || r.fall) continue;
       const dx = r.x - Pp.x, dz = r.z - Pp.z, d = Math.hypot(dx, dz);
@@ -730,23 +784,26 @@ export function createSumo(canvasTex, ctx) {
       if (dot < 0.25) continue; /* must be roughly in front */
       /* push mostly along the way you are FACING (a straight punch), a little toward the target */
       let nx = fx * 0.55 + (dx / d) * 0.45, nz = fz * 0.55 + (dz / d) * 0.45; const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
-      const force = st.force * (mega ? 1.45 : 1) * (0.82 + Math.min(1, 9 / d) * 0.36);
+      const headOn = dot > 0.93 && d < 6.5; /* a clean straight hit: bonus */
+      const force = st.force * (mega ? 1.45 : 1) * (0.82 + Math.min(1, 9 / d) * 0.36) * (headOn ? 1.12 : 1);
       const lift = st.lift * (mega ? 1.3 : 1);
       launch(r, nx, nz, force, lift, 'YOU');
       r.grudge = 4; r.grudgeA = 'YOU'; /* hit a hornet: it hunts YOU now */
       r.h += rand(-0.5, 0.5);
-      r.hp -= st.dmg * (mega ? 2.1 : 1); r.smokeT = 1;
-      hits++; best = Math.max(best, force);
+      r.hp -= st.dmg * (mega ? 2.1 : 1) * (headOn ? 1.15 : 1); r.smokeT = 1;
+      hits++; best = Math.max(best, force); combo++; S.licHits++;
       const ry = (r.y || 0) + 1;
       ctx.sparks(r.x, ry, r.z, Math.round(10 * k + 6), mega ? 0xff9a2f : st.col, 8 + k * 2.2, 2.5); /* impact sparks ON the victim */
       ctx.sparks(r.x, ry, r.z, Math.round(5 * k), 0xffffff, 12 + k * 2, 3);
       ctx.puff(V3L(r.x, ry, r.z), V3L(0, 1, 0), 1.2 + k * 0.35);
       ringFX(r.x, r.y || 0, r.z, mega ? 0xff9a2f : 0xffffff, 0.5 + k * 0.25);
-      dmgPop(r.x, ry, r.z, Math.round(force * 3), mega ? 'MEGA' : st.short, mega ? '#ff9a2f' : st.css, 0.8 + k * 0.3);
+      dmgPop(r.x, ry, r.z, Math.round(force * 3), mega ? 'MEGA' : combo >= 2 ? 'COMBO x' + combo : headOn ? 'HEAD-ON' : st.short, mega ? '#ff9a2f' : combo >= 2 ? '#ffd166' : headOn ? '#ff7ad9' : st.css, 0.8 + k * 0.3);
+      if (combo >= 2) { ctx.cash(25 * combo); if (combo >= 3) msg('COMBO x' + combo + '!', '#ffd166', 0.9); }
       if (r.hp <= 0) { elimRival(r, 'wreck', 'YOU'); }
       else { dent(r.mesh); r.dented = true; feed((k > 2 ? 'SMASHED ' : 'PUNCHED ') + r.name, k > 2 ? '#ffd166' : '#ffffff'); }
     }
     if (hits) {
+      lastPunchHit = tG;
       /* THE HIT: gold flash + hit stop + FOV punch + recoil. The heavier the puncher, the longer the
          world freezes and the harder the camera is shoved — that is what sells the weight. */
       S.juice = 1; ctx.puff(Pp, V3L(0, 1, 0), 1.4 + k * 0.3);
@@ -779,8 +836,10 @@ export function createSumo(canvasTex, ctx) {
       S.phaseT -= dt;
       if (S.phaseT <= 0) {
         if (S.phase === 'intro') { S.phase = 'fight'; S.freeze = false; msg('FIGHT!', '#7dff8a', 1.2); ctx.beep(1040, 0.16, 'square', 0.12); ctx.shake(0.3); }
-        else if (S.phase === 'end' && !S.matchOver) startRound(S.round + 1);
+        else if (S.phase === 'end') { if (S.replayOK) startReplay(); else if (!S.matchOver) startRound(S.round + 1); else S.fin = true; }
+        else if (S.phase === 'replay') endReplay();
       }
+      if (S.phase === 'replay') { stepReplay(dt); S.hitFlash = 0; return; }
     } else {
       S.t -= dt;
       if (S.t <= 0) { /* time up: whoever still has the most POWER takes the round */
@@ -791,7 +850,8 @@ export function createSumo(canvasTex, ctx) {
       }
     }
     S.hitFlash = Math.max(0, S.hitFlash - dt * 1.6);
-    S.punchCd = Math.max(0, S.punchCd - dt);
+    S.punchCd = Math.max(0, S.punchCd - dt); S.shoveCd = Math.max(0, S.shoveCd - dt);
+    if (S.ko) { S.ko.t -= dt; if (S.ko.t <= 0) S.ko = null; }
     { const o = ctx.puncher ? ctx.puncher() : null, key = o ? o.id + ':' + o.lv : 'basic:1'; if (!S.pun || S.punKey !== key) { S.punKey = key; S.pun = curPun(); } } /* HUD: the equipped puncher */
     S.shield = Math.max(0, S.shield - dt);
     S.juice = Math.max(0, S.juice - dt * 2.2);
@@ -931,12 +991,13 @@ export function createSumo(canvasTex, ctx) {
       const rate = (unsafe ? 3.4 : 2.6) * (0.7 + r.skill * 0.5) * (flung ? 0.12 : 1);
       r.h += clamp(angDiff(want, r.h), -rate * dt, rate * dt);
       /* speed */
-      const top = (26 + S.tier * 4) * (0.8 + r.skill * 0.35) * (r.boostT > 0 ? 1.42 : 1) * (flung ? 0.25 : 1);
+      if (S.lic) { r.hp = 9999; r.boostCd = 99; r.punchCd = 99; } /* licence test: a harmless practice bot that cannot be wrecked, only pushed off */
+      const top = S.lic ? 0 : (26 + S.tier * 4) * (0.8 + r.skill * 0.35) * (r.boostT > 0 ? 1.42 : 1) * (flung ? 0.25 : 1);
       const tgt = td < 26 ? top * 0.75 : top;
       r.speed += (tgt - r.speed) * Math.min(1, dt * 1.5);
       r.boostT = Math.max(0, r.boostT - dt); r.boostCd -= dt;
       if (r.boostCd <= 0 && !unsafe && (td > 34 || (r.grudge > 0 && td > 15))) { r.boostT = 1.3; r.boostCd = rand(3.5, 7); } /* grudges make them burn nitro to close in */
-      if (r.speed < 5 && td > 12) { r.stuck += dt; if (r.stuck > 1.4) { r.h += rand(-2.2, 2.2); r.speed = -6; r.stuck = 0; } } else r.stuck = 0;
+      if (!S.lic && r.speed < 5 && td > 12) { r.stuck += dt; if (r.stuck > 1.4) { r.h += rand(-2.2, 2.2); r.speed = -6; r.stuck = 0; } } else r.stuck = 0;
       r.x += Math.sin(r.h) * r.speed * dt; r.z += Math.cos(r.h) * r.speed * dt;
       const hit = collide(r, 1.9, r.y);
       if (hit.hit) { r.speed *= 0.45; r.h += rand(-0.4, 0.4); }
@@ -1054,13 +1115,15 @@ export function createSumo(canvasTex, ctx) {
         if (rel > 12) { const victim = a.speed > b.speed ? b : a; victim.hp -= 2.2; victim.lastHitBy = (victim === a ? b : a).name; if (victim.hp <= 0) elimRival(victim, 'wreck', victim.lastHitBy); }
       }
     }
+    if (S.phase === 'fight') record(dt);
   }
   function elimRivalVisual(r) { /* rival is mid-fall after elimRival: handled above */ }
 
   /* ---------- entry / reset ---------- */
-  function enter(tier, rivals) {
+  function enter(tier, rivals, lic) {
     S.tier = clamp(tier | 0, 0, SUMO_ARENAS.length - 1);
-    S.rivals = clamp(rivals | 0, 3, 5);
+    S.lic = !!lic; S.rounds = lic ? 1 : ROUNDS; S.licHits = 0;
+    S.rivals = lic ? 1 : clamp(rivals | 0, 3, 5);
     S.matchOver = false; myStars = 0; roundWins = 0;
     S.stars = {}; S.feed = []; S.msg = null; S.myKO = 0; S.myRing = 0;
     build(S.tier);
@@ -1118,7 +1181,7 @@ export function createSumo(canvasTex, ctx) {
 
   return {
     group, S, SUMO_ARENAS, RIV,
-    springs, enter, tick, punch, hitPower, groundAt, collide, slopeAt, drawMini, respawnAt,
+    springs, enter, tick, punch, shove, skipReplay, hitPower, groundAt, collide, slopeAt, drawMini, respawnAt,
     setMerge(f) { mergeGeos = f; },
     get myStars() { return myStars; },
     get roundWins() { return roundWins; },
