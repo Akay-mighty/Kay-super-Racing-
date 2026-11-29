@@ -450,12 +450,12 @@ function buildWorld(tk) {
   right = tan.map(t => V3(-t.z, 0, t.x).normalize());
   curv = tan.map((t, i) => Math.acos(clamp(t.dot(tan[(i + 8) % N]), -1, 1)));
 
-function strip(oa, ya, ob, yb, col, shadow = true, tex = null) {
+function strip(oa, ya, ob, yb, col, shadow = true, tex = null, ex = null) {
   const pos = [], cl = [], idx = [], uvs = [];
   for (let i = 0; i <= N; i++) {
     const k = i % N, c = pts[k], r = right[k], q = col(i);
     pos.push(c.x + r.x * oa, c.y + ya, c.z + r.z * oa, c.x + r.x * ob, c.y + yb, c.z + r.z * ob);
-    cl.push(q.r, q.g, q.b, q.r, q.g, q.b); if (tex) { const vv = i * ds / Math.abs(ob - oa); uvs.push(0, vv, 1, vv); }
+    cl.push(q.r, q.g, q.b, q.r, q.g, q.b); if (tex) { const vv = i * ds / ((ex && ex.len) || Math.hypot(ob - oa, yb - ya) || 1); if (ex && ex.swap) { const u0 = ex.flip ? -vv : vv; uvs.push(u0, 0, u0, 1); } else uvs.push(0, vv, 1, vv); }
     if (i < N) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
   }
   const g = new THREE.BufferGeometry();
@@ -463,7 +463,7 @@ function strip(oa, ya, ob, yb, col, shadow = true, tex = null) {
   g.setAttribute('color', new THREE.Float32BufferAttribute(cl, 3));
   if (tex) g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(idx); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85, map: tex }));
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial(Object.assign({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85, map: tex }, (ex && ex.mat) || {})));
   m.receiveShadow = shadow; world.add(m); return m;
 }
 const C = s => new THREE.Color(s);
@@ -480,11 +480,43 @@ const C = s => new THREE.Color(s);
     g.globalAlpha = 1; g.fillStyle = '#ffffff'; g.fillRect(16, 0, 7, 512); g.fillRect(489, 0, 7, 512); /* edge lines */
   });
   roadTex.wrapS = roadTex.wrapT = THREE.RepeatWrapping; roadTex.anisotropy = 8;
-  roadStrip = strip(-W, 0, W, 0, i => { const pr = paintC.find(p => i >= p[0] && i <= p[1]); return pr ? pr[2][(i >> 3) & 1] : asph[(i >> 3) & 1]; }, true, roadTex);
+  /* ROAD PBR: the grain of the asphalt becomes a real surface (normal map = every pebble catches the sun) and a
+     roughness map (rubbered wheel lanes are glossier than the dry stone between them). Built once per track, skipped on LOW. */
+  let roadNrm = null, roadRgh = null;
+  const pbrOn = (() => { try { return !SAFE_BOOT && opt.q !== 'low'; } catch (e) { return !SAFE_BOOT; } })(); /* opt may not exist yet on the very first build */
+  if (pbrOn) {
+    const S = 512, src = roadTex.image.getContext('2d').getImageData(0, 0, S, S).data, hgt = new Float32Array(S * S);
+    for (let i = 0; i < S * S; i++) hgt[i] = src[i * 4] / 255;
+    const nc = document.createElement('canvas'); nc.width = nc.height = S; const nx = nc.getContext('2d'), ni = nx.createImageData(S, S);
+    const rc = document.createElement('canvas'); rc.width = rc.height = S; const rx = rc.getContext('2d'), ri = rx.createImageData(S, S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const l = hgt[y * S + (x + S - 1) % S], r = hgt[y * S + (x + 1) % S], u = hgt[((y + S - 1) % S) * S + x], d = hgt[((y + 1) % S) * S + x];
+      let dx = (l - r) * 2.2, dy = (u - d) * 2.2; const il = 1 / Math.hypot(dx, dy, 1), o = (y * S + x) * 4;
+      ni.data[o] = (dx * il * 0.5 + 0.5) * 255; ni.data[o + 1] = (dy * il * 0.5 + 0.5) * 255; ni.data[o + 2] = (il * 0.5 + 0.5) * 255; ni.data[o + 3] = 255;
+      const lane = (x > 150 && x < 196) || (x > 316 && x < 362); /* wheel tracks: polished by rubber */
+      const rg = (lane ? 0.62 : 0.92) - hgt[y * S + x] * 0.18; ri.data[o] = ri.data[o + 1] = ri.data[o + 2] = rg * 255; ri.data[o + 3] = 255;
+    }
+    nx.putImageData(ni, 0, 0); rx.putImageData(ri, 0, 0);
+    roadNrm = new THREE.CanvasTexture(nc); roadRgh = new THREE.CanvasTexture(rc);
+    for (const t of [roadNrm, roadRgh]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; }
+    roadRgh.colorSpace = THREE.NoColorSpace; roadNrm.colorSpace = THREE.NoColorSpace;
+  }
+  roadStrip = strip(-W, 0, W, 0, i => { const pr = paintC.find(p => i >= p[0] && i <= p[1]); return pr ? pr[2][(i >> 3) & 1] : asph[(i >> 3) & 1]; }, true, roadTex, roadNrm ? { mat: { normalMap: roadNrm, normalScale: new THREE.Vector2(0.45, 0.45), roughnessMap: roadRgh, roughness: 1 } } : null);
   strip(W, 0.08, W + 2.6, 0.08, i => rw[i & 1]);
   strip(-W - 2.6, 0.08, -W, 0.08, i => rw[i & 1]);
-  strip(WALL, 0, WALL, 1.5, i => wallC[(i >> 2) & 1]);
-  strip(-WALL, 0, -WALL, 1.5, i => wallC[(i >> 2) & 1]);
+  /* ADVERTISING HOARDINGS along both barriers (made-up brands), like a real circuit */
+  const adTex = canvasTex(2048, 256, g => {
+    const brands = [['KAY SUPER RACING', '#1e56d8', '#fff'], ['AKAY MIGHTY', '#111827', '#ffd166'], ['KADUNA', '#0f8b4c', '#fff'], ['NITRO-X', '#e11d48', '#fff'], ['TURBO FUEL', '#f59e0b', '#111'], ['SPEEDLAB', '#6d28d9', '#fff'], ['MIGHTY TYRES', '#0891b2', '#fff'], ['KAYPAY', '#ec4899', '#fff']].slice(0, 4);
+    brands.forEach(([t, bg, fg], k) => {
+      const x = k * 512; g.fillStyle = bg; g.fillRect(x, 0, 512, 256);
+      g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(x, 0, 512, 22); g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(x, 226, 512, 30);
+      g.fillStyle = fg; g.font = '900 italic ' + (t.length > 11 ? 62 : 92) + 'px system-ui,Arial,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, x + 256, 124);
+      g.fillStyle = 'rgba(0,0,0,.4)'; g.fillRect(x + 508, 0, 4, 256);
+    });
+  });
+  adTex.wrapS = adTex.wrapT = THREE.RepeatWrapping; adTex.anisotropy = 8;
+  strip(WALL, 0, WALL, 1.5, () => C('#ffffff'), true, adTex, { swap: true, len: 12, flip: false });
+  strip(-WALL, 0, -WALL, 1.5, () => C('#ffffff'), true, adTex, { swap: true, len: 12, flip: true });
   strip(WALL, 1.5, WALL + 0.5, 1.5, () => C('#e9ecf1'));
   strip(-WALL - 0.5, 1.5, -WALL, 1.5, () => C('#e9ecf1'));
 
